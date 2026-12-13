@@ -1,8 +1,8 @@
 const { S3Client, GetObjectCommand, PutObjectCommand, ListObjectsV2Command } = require('@aws-sdk/client-s3');
 const { SQSClient, GetQueueAttributesCommand } = require('@aws-sdk/client-sqs');
 
-jest.mock('@aws-sdk/client-s3');
-jest.mock('@aws-sdk/client-sqs');
+// Keep real SDK commands so assertions cover the inputs written to S3 and SQS.
+// Each test replaces client.send to avoid making network requests.
 
 // Set environment variables before importing the handler
 process.env.SUMMARY_BUCKET_NAME = 'test-bucket';
@@ -44,9 +44,17 @@ function toStream(str) {
     return s;
 }
 
+function writtenSummary() {
+    const [command] = S3Client.prototype.send.mock.calls.find(([cmd]) => cmd instanceof PutObjectCommand);
+    expect(command.input.Bucket).toBe('test-bucket');
+    expect(command.input.ContentType).toBe('application/json');
+    return JSON.parse(command.input.Body);
+}
+
 describe('summary-event-lambda', () => {
     beforeEach(() => {
-        jest.clearAllMocks();
+        S3Client.prototype.send = jest.fn().mockRejectedValue(new Error('Unexpected S3 request'));
+        SQSClient.prototype.send = jest.fn().mockRejectedValue(new Error('Unexpected SQS request'));
     });
 
     it('should create a new summary file if none exists', async() => {
@@ -76,7 +84,7 @@ describe('summary-event-lambda', () => {
             Records: [{
                 body: JSON.stringify({
                     EventId: 'evt1',
-                    Timestamp: Date.now(),
+                    Timestamp: 1757246400000,
                     DeviceName: 'DeviceA',
                     EventType: 'motion'
                 })
@@ -85,6 +93,11 @@ describe('summary-event-lambda', () => {
         const res = await handler(event);
         expect(res.statusCode).toBe(200);
         expect(S3Client.prototype.send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+        const summary = writtenSummary();
+        expect(summary.metadata.totalEvents).toBe(1);
+        expect(summary.eventCounts.motion).toBe(1);
+        expect(summary.deviceCounts.DeviceA).toBe(1);
+        expect(summary.events[0].EventId).toBe('evt1');
     });
 
     it('should update counters for event type and device', async() => {
@@ -105,7 +118,7 @@ describe('summary-event-lambda', () => {
             Records: [{
                 body: JSON.stringify({
                     EventId: 'evt2',
-                    Timestamp: Date.now(),
+                    Timestamp: 1757246400000,
                     DeviceName: 'DeviceA',
                     EventType: 'motion'
                 })
@@ -114,6 +127,11 @@ describe('summary-event-lambda', () => {
         const res = await handler(event);
         expect(res.statusCode).toBe(200);
         expect(S3Client.prototype.send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+        const summary = writtenSummary();
+        expect(summary.metadata.totalEvents).toBe(2);
+        expect(summary.eventCounts.motion).toBe(2);
+        expect(summary.deviceCounts.DeviceA).toBe(2);
+        expect(summary.events.map(event => event.EventId)).toEqual(['evt1', 'evt2']);
     });
 
     it('should handle invalid event JSON gracefully', async() => {
@@ -124,6 +142,8 @@ describe('summary-event-lambda', () => {
         };
         const res = await handler(event);
         expect(res.statusCode).toBe(200);
+        expect(S3Client.prototype.send).not.toHaveBeenCalled();
+        expect(SQSClient.prototype.send).not.toHaveBeenCalled();
     });
 
     it('should detect missing video files and include them in summary', async() => {
@@ -155,22 +175,22 @@ describe('summary-event-lambda', () => {
                 return { 
                     Contents: [
                         {
-                            Key: '2025-09-07/evt_123_1693584000000.json',
+                            Key: '2025-09-07/evt_123_1757246400000.json',
                             LastModified: new Date('2025-09-07T10:00:00Z'),
                             Size: 1024
                         },
                         {
-                            Key: '2025-09-07/evt_456_1693584000000.json',
+                            Key: '2025-09-07/evt_456_1757246400000.json',
                             LastModified: new Date('2025-09-07T11:00:00Z'),
                             Size: 2048
                         },
                         {
-                            Key: '2025-09-07/evt_789_1693584000000.json',
+                            Key: '2025-09-07/evt_789_1757246400000.json',
                             LastModified: new Date('2025-09-07T12:00:00Z'),
                             Size: 1536
                         },
                         {
-                            Key: '2025-09-07/evt_789_1693584000000.mp4',
+                            Key: '2025-09-07/evt_789_1757246400000.mp4',
                             LastModified: new Date('2025-09-07T12:00:00Z'),
                             Size: 10485760
                         },
@@ -201,7 +221,7 @@ describe('summary-event-lambda', () => {
             Records: [{
                 body: JSON.stringify({
                     EventId: 'evt1',
-                    Timestamp: 1693584000000, // 2025-09-07 timestamp to match mock data
+                    Timestamp: 1757246400000, // 2025-09-07 timestamp to match mock data
                     DeviceName: 'DeviceA',
                     EventType: 'motion'
                 })
@@ -210,11 +230,12 @@ describe('summary-event-lambda', () => {
         
         const res = await handler(event);
         
-        // Verify successful execution - the logs confirm missing video detection worked
-        // From logs we can see: "[INFO] Found 2 events with JSON metadata but missing video files"
-        // and "missingVideoCount: 2" in the updated counters
-        // Also verify DLQ checking: "Alarm Processing DLQ message count: 2", "Summary Event DLQ message count: 1"
         expect(res.statusCode).toBe(200);
+        const summary = writtenSummary();
+        expect(summary.metadata.missingVideoCount).toBe(2);
+        expect(summary.metadata.dlqMessageCount).toBe(3);
+        expect(summary.dlqCounts).toEqual({ AlarmProcessingDLQ: 2, SummaryEventDLQ: 1 });
+        expect(summary.missingVideoEvents.map(event => event.eventId).sort()).toEqual(['123', '456']);
         
         // Verify the S3 operations were called as expected
         const s3Calls = S3Client.prototype.send.mock.calls;
@@ -270,12 +291,12 @@ describe('summary-event-lambda', () => {
                 return { 
                     Contents: [
                         {
-                            Key: '2025-09-07/evt_package_1693584000000.json',
+                            Key: '2025-09-07/evt_package_1757246400000.json',
                             LastModified: new Date('2025-09-07T10:00:00Z'),
                             Size: 1024
                         },
                         {
-                            Key: '2025-09-07/evt_motion_1693584000001.json',
+                            Key: '2025-09-07/evt_motion_1757246400001.json',
                             LastModified: new Date('2025-09-07T11:00:00Z'),
                             Size: 2048
                         }
@@ -295,7 +316,7 @@ describe('summary-event-lambda', () => {
             Records: [{
                 body: JSON.stringify({
                     EventId: 'evt1',
-                    Timestamp: Date.now(),
+                    Timestamp: 1757246400000,
                     DeviceName: 'DeviceA',
                     EventType: 'motion'
                 })
@@ -307,7 +328,8 @@ describe('summary-event-lambda', () => {
         // Verify successful execution
         expect(res.statusCode).toBe(200);
         
-        // The missing video count should only include the motion event, not the package event
-        // This would be verified in the logs showing package events being skipped
+        const summary = writtenSummary();
+        expect(summary.metadata.missingVideoCount).toBe(1);
+        expect(summary.missingVideoEvents[0].jsonFile).toContain('evt_motion');
     });
 });

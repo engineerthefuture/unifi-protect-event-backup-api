@@ -68,13 +68,13 @@ jobs:
       - name: Set up Node.js for summary-event-lambda
         uses: actions/setup-node@v4
         with:
-          node-version: '22.x'
+          node-version: '26.x'
 
       - name: Install JS dependencies and run tests for summary-event-lambda
         working-directory: summary-event-lambda
         id: js_test
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           mkdir -p test-results
           set -o pipefail
           npx jest --colors --ci --reporters=default --reporters=jest-junit 2>&1 | tee jest-output.log
@@ -557,6 +557,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Set up Node.js for summary Lambda packaging
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.x'
+
       - name: Determine environment
         id: env
         run: |
@@ -590,12 +595,12 @@ jobs:
           aws-region: us-east-1
 
       - name: Package summary event lambda
+        # Ship the same SDK dependencies that were tested, rather than relying on the runtime SDK.
+        working-directory: summary-event-lambda
         run: |
-          cd summary-event-lambda
-          npm install --omit=dev
+          npm ci --omit=dev --no-audit --no-fund
           cp src/index.js .
-          zip -r ../bf-${{ steps.env.outputs.ENV_PREFIX }}-summary-event-lambda.zip index.js package.json
-          cd ..
+          zip -r ../bf-${{ steps.env.outputs.ENV_PREFIX }}-summary-event-lambda.zip index.js node_modules package.json
 
       - name: Upload summary lambda package to S3
         run: |
