@@ -59,6 +59,17 @@ jobs:
           echo "AppDescription: ${{ vars.APP_DESCRIPTION }}"
           echo "SupportEmail: ${{ vars.SUPPORT_EMAIL }}"
 
+      - name: Set up Node.js for Lambda@Edge
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.x'
+
+      - name: Install dependencies and test Lambda@Edge
+        working-directory: authorization-lambda-at-edge
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
       - name: Determine environment and set UI domain
         id: env
         run: |
@@ -113,7 +124,7 @@ jobs:
       - name: Build Lambda@Edge deployment package (flat root)
         run: |
           cd authorization-lambda-at-edge
-          npm install --omit=dev
+          npm ci --omit=dev --no-audit --no-fund
           cp src/index.js ./index.js
           zip -r lambda.zip index.js node_modules package.json
           rm index.js

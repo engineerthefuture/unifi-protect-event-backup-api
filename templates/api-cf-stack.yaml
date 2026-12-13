@@ -157,10 +157,10 @@ Resources:
         S3Bucket: !Ref BucketNameDeployment
         S3Key: !Sub "bf-${EnvPrefix}-lambda-unifi-protect-event-backup-api-summary/bf-${EnvPrefix}-summary-event-lambda.zip"
       Description: !Sub "${EnvPrefix} - ${AppName} summary event processor"
-      Handler: src/index.handler
+      Handler: index.handler
       MemorySize: 256
       Timeout: 60
-      Runtime: nodejs22.x
+      Runtime: nodejs26.x
       Role: !GetAtt SummaryLambdaRole.Arn
       Environment:
         Variables:
